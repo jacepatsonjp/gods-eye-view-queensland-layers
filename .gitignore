@@ -1,0 +1,5 @@
+# Release zip is built from the tracked files; do not commit it.
+*.zip
+# Editor / OS artefacts.
+.DS_Store
+Thumbs.db
