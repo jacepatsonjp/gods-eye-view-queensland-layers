@@ -19,27 +19,106 @@
  * What DJI's zones are: a safety layer built into DJI drones, not the
  * binding airspace. The binding rules are CASA's — the layer says so
  * on every marker. DJI's own level names are used verbatim.
+ *
+ * How the zones draw: each zone's sub-areas draw as filled polygons
+ * through the app's draw port (`findDraw` on the viewer the app
+ * publishes at `window.__godsEyeView.viewer`), in DJI's own colours
+ * from the snapshot — the approach/departure splays around airports
+ * are the elongated polygons DJI's own data defines. The label
+ * marker at each zone centre stays, carrying the name and level.
+ * When the app publishes no viewer (or the draw port is absent),
+ * the polygons are skipped and the labels still draw — the layer
+ * never fails because the shapes could not be drawn.
  */
+
+/**
+ * A `#rrggbb` colour at `alpha`, as a renderer colour `[r, g, b, a]`
+ * in 0..1 — the same conversion as the app's `hexColor` in
+ * `src/render/color.js`, kept here so this module stays free of
+ * app imports and its tests run standalone.
+ */
+export function hexToRgba(hex, alpha = 1) {
+  const n = Number.parseInt(String(hex).slice(1), 16);
+  if (!Number.isFinite(n)) return [0, 0, 0, alpha];
+  return [
+    ((n >> 16) & 255) / 255,
+    ((n >> 8) & 255) / 255,
+    (n & 255) / 255,
+    alpha,
+  ];
+}
 
 /** The bundled snapshot, resolved against this module. */
 export const DJI_SNAPSHOT_URL = new URL(
   './dji-snapshot.json',
   import.meta.url,
 ).toString();
-
 /** Re-read the snapshot every 15 minutes, on the same cadence as the other layers. */
 export const DJI_REFRESH_MS = 15 * 60 * 1000;
 
 /** The overlay source id this layer draws under. */
 export const DJI_OVERLAY_SOURCE_ID = 'qld-dji';
 
+/**
+ * Label zoom gate, 9 Dec 2026 (Jace): DJI labels get the same
+ * treatment as the OpenAIP labels — the program standard for every
+ * overlay. The host fades the label out itself with its
+ * `distanceFade` (full alpha below 0.7×, gone at 1×), so no camera
+ * listener and no entry rebuild is needed. 20,000 m keeps a
+ * Brisbane label fully readable at 10,000 m camera height and gone
+ * by 25,000 m — globe and SEQ-wide included — exactly the gate
+ * OpenAIP already uses (`OPENAIP_LABEL_MAX_DISTANCE_M`).
+ */
+export const DJI_LABEL_MAX_DISTANCE_M = 20000;
+
+/**
+ * Label cohort limit, 9 Dec 2026: the host caps each source's
+ * paintable cohort at 900 (`MAX_SOURCE_COHORT_LIMIT`,
+ * `src/overlays/worldOverlayTokens.js`) and DJI has 1,225 zones,
+ * so one source cannot hold them all — the default 256 would
+ * silently drop 969 by fixed hash. The fix is the one the OpenAIP
+ * comment prescribes: split the labels across sources, one per
+ * DJI level group — 715 Warning + 510 Enhanced + 0 Restricted in
+ * the 8 Dec 2026 snapshot, each under 900. A group that ever tops
+ * 900 is chunked further by `partitionDjiLabelEntries` (source
+ * `-2`, `-3`, …), never by raising the cap — 900 is the host's
+ * ceiling.
+ */
+export const DJI_LABEL_COHORT_LIMIT = 900;
+
+/**
+ * One label source per DJI level group. The Warning group keeps
+ * the original `qld-dji` id, so existing diagnostics keep reading
+ * it; Enhanced and Restricted get their own ids.
+ */
+export const DJI_LABEL_SOURCES = Object.freeze({
+  warning: 'qld-dji',
+  enhanced: 'qld-dji-enhanced',
+  restricted: 'qld-dji-restricted',
+});
+
+/** The draw-port set id this layer's polygons draw under. */
+export const DJI_SHAPES_SET_ID = 'qld-dji-polygons';
+
+/**
+ * How the zone polygons fill: DJI's own colour at this alpha, so the
+ * ground shows through and the area reads as shaded, as in the DJI
+ * app. The outline is the same colour, nearly opaque, so the zone
+ * edge stays readable at any zoom.
+ */
+export const DJI_ZONE_FILL_ALPHA = 0.35;
+export const DJI_ZONE_OUTLINE_ALPHA = 0.9;
+
 /** DJI's own accent for the layer (their warning yellow). */
 export const DJI_ACCENT = '#FFCC00';
 
 /**
  * DJI GEO zone levels, names and colours as DJI's map shows them.
- * Taken from DJI's FlySafe documentation via the ol-dji-geozones
- * level table. Levels 5/7 are both called "Recommended Zones" by DJI.
+ * The colours are DJI's own, taken from the live API's `color` field
+ * on 8 Dec 2026 (#FFCC00 for level 0, #EE8815 for level 3) — the
+ * ol-dji-geozones level table said #FF7900 for level 3, which the
+ * API does not return, so the table's value was corrected here.
+ * Levels 5/7 are both called "Recommended Zones" by DJI.
  */
 export const DJI_LEVELS = Object.freeze({
   0: Object.freeze({
@@ -59,7 +138,7 @@ export const DJI_LEVELS = Object.freeze({
   }),
   3: Object.freeze({
     name: 'Enhanced Warning Zones',
-    color: '#FF7900',
+    color: '#EE8815',
     desc: 'Unlock at flight time, no verified account needed.',
   }),
   4: Object.freeze({
@@ -165,6 +244,75 @@ const asFiniteNumber = (value) => {
 };
 
 /**
+ * One DJI GEO sub-area, as the globe needs it: DJI's own exact
+ * shape for part of a zone. `rings` holds closed rings of
+ * [lon, lat] (shape 1, a polygon — the approach/departure splays
+ * around airports are these elongated polygons); a sub-area with
+ * no rings is a circle (shape 0) of `radius` about its centre.
+ * `height` is DJI's own height for the sub-area: 0 in every
+ * Australian sub-area in the 8 Dec 2026 snapshot, so the API
+ * carries no per-segment height variation — the height a pilot
+ * may fly in an approach corridor comes from CASA's approach
+ * surfaces, not from DJI's data, and is not invented here.
+ * @typedef {object} DjiSubArea
+ * @property {number} level DJI level.
+ * @property {string|null} color DJI's own hex colour for the sub-area.
+ * @property {number} height DJI height, metres (0 in Australia).
+ * @property {number} shape DJI shape: 1 polygon, 0 circle.
+ * @property {number} lon
+ * @property {number} lat
+ * @property {number} radius Sub-area radius in metres.
+ * @property {Array<Array<[number, number]>>} rings Closed [lon, lat] rings.
+ */
+
+/**
+ * Turn one snapshot sub-area into a record, or null when it has no
+ * usable position or radius. A polygon ring must have at least four
+ * points (three distinct corners plus the closing repeat of the
+ * first); a bad ring is dropped, not fixed up.
+ * @param {unknown} raw
+ * @returns {DjiSubArea|null}
+ */
+export function parseDjiSubArea(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const lat = asFiniteNumber(raw.lat);
+  const lon = asFiniteNumber(raw.lon ?? raw.lng);
+  const radius = asFiniteNumber(raw.radius);
+  if (lat === null || lon === null || radius === null) return null;
+  if (radius <= 0) return null;
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+  const rings = [];
+  if (Array.isArray(raw.rings)) {
+    for (const ring of raw.rings) {
+      if (!Array.isArray(ring)) continue;
+      const points = [];
+      for (const point of ring) {
+        if (!Array.isArray(point)) continue;
+        const pointLon = asFiniteNumber(point[0]);
+        const pointLat = asFiniteNumber(point[1]);
+        if (pointLon === null || pointLat === null) continue;
+        if (pointLat < -90 || pointLat > 90 || pointLon < -180 || pointLon > 180)
+          continue;
+        points.push([pointLon, pointLat]);
+      }
+      // A ring needs three distinct corners plus the closing point.
+      const distinct = new Set(points.map(([x, y]) => `${x},${y}`));
+      if (points.length >= 4 && distinct.size >= 3) rings.push(points);
+    }
+  }
+  return {
+    level: asFiniteNumber(raw.level) ?? -1,
+    color: typeof raw.color === 'string' ? raw.color : null,
+    height: asFiniteNumber(raw.height) ?? 0,
+    shape: asFiniteNumber(raw.shape) ?? -1,
+    lon,
+    lat,
+    radius,
+    rings,
+  };
+}
+
+/**
  * Turn one snapshot zone into a record, or null when it has no usable
  * position or radius. Australia clipping already happened when the
  * snapshot was generated; this only guards against a bad file.
@@ -181,6 +329,9 @@ export function parseDjiZone(raw) {
   if (id === null || lat === null || lon === null || radius === null) return null;
   if (radius <= 0) return null;
   if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+  const subAreas = Array.isArray(raw.subAreas)
+    ? raw.subAreas.map(parseDjiSubArea).filter(Boolean)
+    : [];
   return {
     id,
     name:
@@ -192,6 +343,8 @@ export function parseDjiZone(raw) {
     lon,
     lat,
     radius,
+    color: typeof raw.color === 'string' ? raw.color : null,
+    subAreas,
   };
 }
 
@@ -224,9 +377,23 @@ export function formatRadius(radiusM) {
 }
 
 /**
- * One DJI zone as a world-overlay label entry. The overlay draws
- * markers, not polygons, so the zone's radius and level ride in the
- * title and detail lines — the marker sits at the zone centre.
+ * One DJI zone as a world-overlay label entry. Title-only, 9 Dec
+ * 2026 (Jace): the app's label painter draws the title alone, but
+ * its measurer sizes the bar from the title AND every detail line
+ * (`measureOverlayEntry`, `src/overlays/worldOverlayDraw.js`:
+ * height = 4 px padding + 11 px title + 4 px padding + 13 px per
+ * detail line) — the old four detail lines, the longest the
+ * ~110-character CASA sentence, sized the bar ~71 px tall and
+ * ~600 px wide with one small line of text. Details stay out of
+ * the label now; the level, type and radius ride in `micro` and
+ * the accessibility label (the plain-label path measures neither,
+ * so they cost the bar nothing), and the CASA warning lives in
+ * the pack's main disclaimer and the layer blurb, where it is
+ * read before any label is. With no details the bar measures to
+ * the app's own label standard: 19 px tall, 10 px title font —
+ * the same standard the OpenAIP labels already meet.
+ * The label only paints when the camera is close — see
+ * `DJI_LABEL_MAX_DISTANCE_M`.
  * @param {DjiZone} zone
  * @param {object} [options]
  * @param {Function} [options.toPosition] (lon, lat) => {x, y, z}; defaults
@@ -239,25 +406,163 @@ export function zoneToOverlayEntry(
 ) {
   const level = djiLevelInfo(zone.level);
   const typeName = djiTypeName(zone.type);
-  const details = [
-    `${level.name} — ${level.desc}`,
-    `${typeName} · radius ${formatRadius(zone.radius)}`,
-    `DJI zone ${zone.id}`,
-    'DJI FlySafe is a safety layer, not the binding airspace — check CASA before flying.',
-  ];
   return {
     id: `dji:${zone.id}`,
     position: () => toPosition(zone.lon, zone.lat, 0),
     variant: 'label',
     title: zone.name,
-    micro: `${level.name} · ${formatRadius(zone.radius)} radius`,
+    micro: `${level.name} · ${typeName} · ${formatRadius(zone.radius)} radius`,
     meta: typeName,
-    details,
+    details: [],
+    // Zoom gate: the host fades the label out past this distance.
+    maxDistance: DJI_LABEL_MAX_DISTANCE_M,
     accent: level.color,
     priority: zone.radius,
     accessibilityLabel:
-      `${zone.name}: DJI ${level.name}, radius ${formatRadius(zone.radius)}`,
+      `${zone.name}: DJI ${level.name} (${level.desc}), ${typeName}, radius ${formatRadius(zone.radius)}`,
   };
+}
+
+/**
+ * Which label group a zone's level belongs to — the same groups
+ * the band toggles switch (`DJI_LEVEL_GROUPS`). A level the pack
+ * does not know defaults to the Warning group, matching
+ * `djiLevelShown`, which shows an unknown level rather than
+ * hiding it.
+ * @param {number} level
+ * @returns {'warning'|'enhanced'|'restricted'}
+ */
+export function djiLabelGroupOf(level) {
+  if (DJI_LEVEL_GROUPS.warning.includes(level)) return 'warning';
+  if (DJI_LEVEL_GROUPS.enhanced.includes(level)) return 'enhanced';
+  if (DJI_LEVEL_GROUPS.restricted.includes(level)) return 'restricted';
+  return 'warning';
+}
+
+/**
+ * Split zones into label-entry partitions, one per level group,
+ * each at most `DJI_LABEL_COHORT_LIMIT` (900) entries — the host
+ * caps each source's paintable cohort there, and DJI's 1,225 zones
+ * do not fit one source. A group over 900 is chunked in snapshot
+ * order (`qld-dji-2`, `qld-dji-3`, …). Pure: the controller calls
+ * this on every variable change and registers each partition under
+ * its own source id with `{ cohortLimit: DJI_LABEL_COHORT_LIMIT }`.
+ * @param {DjiZone[]} zones
+ * @param {object} [options]
+ * @param {Function} [options.toPosition] (lon, lat) => {x, y, z}.
+ * @returns {Array<{sourceId: string, group: string, entries: object[]}>}
+ */
+export function partitionDjiLabelEntries(
+  zones,
+  { toPosition = (lon, lat) => ({ lon, lat }) } = {},
+) {
+  const groups = { warning: [], enhanced: [], restricted: [] };
+  for (const zone of zones) groups[djiLabelGroupOf(zone.level)].push(zone);
+  const partitions = [];
+  for (const group of ['warning', 'enhanced', 'restricted']) {
+    const list = groups[group];
+    for (let i = 0; i < list.length; i += DJI_LABEL_COHORT_LIMIT) {
+      const chunk = list.slice(i, i + DJI_LABEL_COHORT_LIMIT);
+      const n = i / DJI_LABEL_COHORT_LIMIT;
+      partitions.push({
+        sourceId:
+          n === 0
+            ? DJI_LABEL_SOURCES[group]
+            : `${DJI_LABEL_SOURCES[group]}-${n + 1}`,
+        group,
+        entries: chunk.map((zone) =>
+          zoneToOverlayEntry(zone, { toPosition }),
+        ),
+      });
+    }
+  }
+  return partitions;
+}
+
+/**
+ * One DJI zone as draw-port shape items: DJI's own exact geometry,
+ * one item per sub-area. A polygon sub-area draws its ring verbatim;
+ * a circle sub-area (shape 0, no rings) draws as an ellipse with
+ * equal semi-axes of its radius. Fill is DJI's own sub-area colour
+ * at {@link DJI_ZONE_FILL_ALPHA}, outline the same colour nearly
+ * opaque; shapes clamp to the ground through the draw port's
+ * `overlay` target, so they drape over the globe and its 3D tiles
+ * and are never hidden under them. A zone with no usable sub-areas
+ * falls back to one circle of its own centre and radius, so it
+ * still draws rather than vanishing.
+ * @param {DjiZone} zone
+ * @returns {Array<object>} Draw-port shape items.
+ */
+export function zoneToShapeItems(zone) {
+  const level = djiLevelInfo(zone.level);
+  const typeName = djiTypeName(zone.type);
+  const meta = {
+    name: zone.name,
+    djiZoneId: zone.id,
+    level: zone.level,
+    levelName: level.name,
+    type: typeName,
+  };
+  const items = [];
+  const subAreas = Array.isArray(zone.subAreas) ? zone.subAreas : [];
+  subAreas.forEach((sub, index) => {
+    // DJI's own colour for this sub-area; fall back to the zone's
+    // level colour when the snapshot carries none.
+    const color =
+      typeof sub.color === 'string' && sub.color.trim()
+        ? sub.color.trim()
+        : level.color;
+    const fill = hexToRgba(color, DJI_ZONE_FILL_ALPHA);
+    const outline = hexToRgba(color, DJI_ZONE_OUTLINE_ALPHA);
+    const base = {
+      id: `dji:${zone.id}:s${index}`,
+      fill,
+      outline,
+      outlineWidth: 1,
+      height: 'clampGround',
+      clampTo: 'overlay',
+      meta: { ...meta, subArea: index, height: sub.height },
+    };
+    if (sub.rings.length > 0) {
+      items.push({
+        ...base,
+        geometry: {
+          kind: 'polygon',
+          rings: sub.rings.map((ring) =>
+            ring.map(([lon, lat]) => ({ lon, lat })),
+          ),
+        },
+      });
+    } else {
+      items.push({
+        ...base,
+        geometry: {
+          kind: 'ellipse',
+          center: { lon: sub.lon, lat: sub.lat },
+          semiMajor: sub.radius,
+          semiMinor: sub.radius,
+        },
+      });
+    }
+  });
+  if (items.length === 0) {
+    items.push({
+      id: `dji:${zone.id}:circle`,
+      geometry: {
+        kind: 'ellipse',
+        center: { lon: zone.lon, lat: zone.lat },
+        semiMajor: zone.radius,
+        semiMinor: zone.radius,
+      },
+      fill: hexToRgba(level.color, DJI_ZONE_FILL_ALPHA),
+      outline: hexToRgba(level.color, DJI_ZONE_OUTLINE_ALPHA),
+      outlineWidth: 1,
+      height: 'clampGround',
+      clampTo: 'overlay',
+      meta: { ...meta, subArea: -1, height: 0 },
+    });
+  }
+  return items;
 }
 
 /**

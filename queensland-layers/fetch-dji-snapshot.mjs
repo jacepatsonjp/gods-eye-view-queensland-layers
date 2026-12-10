@@ -426,6 +426,65 @@ function main() {
           outside += 1;
           continue;
         }
+        // DJI's own geometry for this zone: the sub-areas are the exact
+        // shapes the DJI app draws. shape 1 carries polygon_points
+        // (closed rings of [lon, lat]); shape 0 carries no polygon and
+        // is a circle of the sub-area's radius about its centre. Each
+        // sub-area carries DJI's own colour for its level and a height
+        // (0 in every Australian sub-area seen 8 Dec 2026 — the API
+        // carries no per-segment height variation here; see dji.mjs).
+        // Only the fields the layer reads are kept.
+        const subAreas = Array.isArray(area.sub_areas)
+          ? area.sub_areas
+              .map((sub) => {
+                if (!sub || typeof sub !== 'object') return null;
+                const subLat = Number(sub.lat);
+                const subLng = Number(sub.lng);
+                const subRadius = Number(sub.radius);
+                if (
+                  !Number.isFinite(subLat) ||
+                  !Number.isFinite(subLng) ||
+                  !Number.isFinite(subRadius) ||
+                  subRadius <= 0
+                )
+                  return null;
+                const rings = Array.isArray(sub.polygon_points)
+                  ? sub.polygon_points
+                      .map((ring) =>
+                        Array.isArray(ring)
+                          ? ring
+                              .map((point) =>
+                                Array.isArray(point) &&
+                                Number.isFinite(Number(point[0])) &&
+                                Number.isFinite(Number(point[1]))
+                                  ? [Number(point[0]), Number(point[1])]
+                                  : null,
+                              )
+                              .filter(Boolean)
+                          : null,
+                      )
+                      .filter((ring) => ring && ring.length >= 4)
+                  : [];
+                return {
+                  level: Number.isFinite(Number(sub.level))
+                    ? Number(sub.level)
+                    : -1,
+                  color:
+                    typeof sub.color === 'string' ? sub.color : null,
+                  height: Number.isFinite(Number(sub.height))
+                    ? Number(sub.height)
+                    : 0,
+                  shape: Number.isFinite(Number(sub.shape))
+                    ? Number(sub.shape)
+                    : -1,
+                  lat: subLat,
+                  lng: subLng,
+                  radius: Math.round(subRadius),
+                  rings,
+                };
+              })
+              .filter(Boolean)
+          : [];
         seen.set(id, {
           id,
           name: typeof area.name === 'string' ? area.name : `DJI zone ${id}`,
@@ -434,6 +493,9 @@ function main() {
           lat,
           lng,
           radius: Math.round(radius),
+          color: typeof area.color === 'string' ? area.color : null,
+          shape: Number.isFinite(Number(area.shape)) ? Number(area.shape) : -1,
+          subAreas,
         });
       }
       return { name, count: areas.length };

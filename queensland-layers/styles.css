@@ -1,5 +1,19 @@
 /* Queensland layers pack — self-contained styles. Every class is
-   prefixed `qld-` so nothing leaks into the host app's chrome. */
+   prefixed `qld-` so nothing leaks into the host app's chrome.
+ *
+ * Font, 9 Dec 2026 (Jace): the pack uses the host app's own font,
+ * so it feels part and parcel of the original — `var(--font-sans)`,
+ * defined on `:root` in the app's own
+ * `src/ui/styles/foundation.css` (lines 25–26) as
+ * `'Inter', -apple-system, BlinkMacSystemFont, sans-serif`, with
+ * Inter loaded as a Google Fonts webfont from the app's index.html.
+ * The fallback after the var is the host's own literal stack, so
+ * even if the variable were ever absent the text would render
+ * identically. The old hard-coded `Inter, system-ui, sans-serif`
+ * was close but not the host's stack (it missed -apple-system and
+ * BlinkMacSystemFont). The globe's own canvas labels keep the
+ * host painter's font (JetBrains Mono 10 px) — that is the app's
+ * drawing, not this stylesheet's. */
 
 .qld-layers-button {
   position: fixed;
@@ -11,7 +25,7 @@
   border-radius: 999px;
   background: rgba(10, 10, 15, 0.88);
   color: #f5f5f7;
-  font: 600 13px/1.2 Inter, system-ui, sans-serif;
+  font: 600 13px/1.2 var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif);
   letter-spacing: 0.02em;
   cursor: pointer;
   backdrop-filter: blur(8px);
@@ -22,32 +36,144 @@
   border-color: #dd7224;
 }
 
-.qld-layers-window {
-  position: fixed;
-  left: 16px;
-  bottom: 76px;
-  z-index: 41;
-  width: min(340px, calc(100vw - 32px));
-  max-height: min(70vh, 560px);
-  overflow-y: auto;
+/* The panel, as a child of the app's left panel stack (8 Dec 2026):
+   no fixed position, no width — the stack and the app's own
+   `.ui-panel` / `.panel-collapsible` rules govern placement and the
+   fold. The dark glass look stays ours, so the panel reads the same
+   whether or not the app's panel chrome supplies a background. */
+.qld-personal-overlays {
   border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: 14px;
   background: rgba(10, 10, 15, 0.94);
   color: #f5f5f7;
-  font: 400 13px/1.45 Inter, system-ui, sans-serif;
+  font: 400 13px/1.45 var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(10px);
   padding: 14px 14px 10px;
+  /* The panel is the scroller (9 Dec 2026): the app caps this
+   * panel's height to fit the viewport (456 px at a 745 px
+   * viewport), and the content — header, disclaimer, note, gate,
+   * layer rows — is ~600 px, so the panel MUST scroll or the
+   * bottom of the content is unreachable. The old `overflow: hidden`
+   * with a 560 px cap on the inner did the opposite: the inner
+   * overflowed the panel, the panel clipped it, and the disclaimer
+   * accept button sat below the clip with only 39 px of inner scroll
+   * against the 111 px needed to reach it — unreachable even by
+   * scrolling, which is why the 9 Dec probe's scroll-into-view click
+   * still failed. With the panel itself scrolling, the stack never
+   * grows (its height stays whatever the app capped it to) and every
+   * control is reachable. The sticky accept button below pins to
+   * this scroller's visible bottom. */
+  overflow-y: auto;
+  overflow-x: hidden;
+  /* 9 Dec 2026: the app's left-panel stack subtree is
+   * pointer-events: none (the app re-enables it on its own panels
+   * only), so a host panel's controls are visible but dead to real
+   * mouse clicks — proven by probe: the disclaimer button, the
+   * layer switches and the band toggles all read pointer-events
+   * none up the chain, and elementFromPoint at their centres
+   * returns the globe canvas. Synthetic .click() bypasses
+   * hit-testing, which is why the 8 Dec browser tests passed
+   * while Jace's real clicks did nothing. Opt back in here. */
+  pointer-events: auto;
 }
 
+/* The inner no longer scrolls on its own (9 Dec 2026): the panel
+ * itself is the scroller now (see above) — one scroll, not two.
+ * The old 560 px cap here is what stranded the disclaimer button
+ * below the panel's clip: the inner overflowed the app-capped panel
+ * and the panel hid the overflow. */
+.personal-overlays-inner {
+  max-height: none;
+  overflow-y: visible;
+}
+
+/* Standalone fallback (no left panel stack): the old fixed box,
+   lifted ~20mm higher than it used to sit (bottom 152px, was 76px),
+   so it clears the globe's own controls. */
+.qld-personal-overlays--standalone {
+  position: fixed;
+  left: 16px;
+  bottom: 152px;
+  z-index: 41;
+  width: min(340px, calc(100vw - 32px));
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
+}
+
+/* The window header stays pinned to the top of the scrolling panel
+ * (the host's `.ui-panel__head` makes it sticky at z-index 2) —
+ * and it must be SOLID, 9 Dec 2026 (Jace): with no background of
+ * its own, the orange status lines scrolled underneath it and
+ * showed straight through the "PERSONAL OVERLAYS" title (proven by
+ * probe: header computed `background: rgba(0, 0, 0, 0)`, sticky,
+ * z-index 2, with the "Australia" group title directly beneath it
+ * in paint order). The solid `#0a0a0f` is the panel's own
+ * `rgb(10, 10, 15)`, fully opaque, so nothing scrolling underneath
+ * can show through — and it is declared here, not left to the host
+ * rule, so the fix survives a host change. Each layer's status line
+ * already sits in its own row below its title (inside
+ * `.qld-layer-titles`); the overlap was the header alone. */
 .qld-layers-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 6px;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #0a0a0f;
 }
 
-.qld-layers-title {
+/* The solid background above is not the whole of fix 3. The panel
+   itself is the scroll container (`#personal-overlays`, overflow-y
+   auto) with 14 px top padding + a 1 px top border, and the sticky
+   header sticks at the content top — so a 15 px strip sits between
+   the panel's top edge (y 191) and the header's top edge (y 206).
+   Scrolled content stays visible in that strip: at scrollTop 240
+   the DJI status line's first line sits at y 190–225 and
+   `elementFromPoint` in the middle of the strip returns the status
+   line itself (measured 9 Dec 2026, probe
+   cdp-probe-header-strip-2026-12-09-claw.mjs). The header box is
+   clean and nothing overlaps it — the strip is the remaining
+   bleed-through. This ::before paints the same solid colour over
+   exactly that strip (16 px to cover rounding): it is positioned
+   against the sticky header, so it travels with it, and it is the
+   header's own width, so — unlike the host's box-shadow pattern
+   (`box-shadow: 0 -24px 0 24px …` on its context panel, which works
+   there because that header spans the full panel width) — nothing
+   spills sideways over the globe past the panel's edges. At
+   scrollTop 0 it paints solid-on-solid over the padding and is
+   invisible. No host rule sets a ::before on .panel-header, so the
+   base specificity is enough here. */
+.qld-layers-header::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -16px;
+  height: 16px;
+  background: #0a0a0f;
+}
+
+/* The host pins every OPEN left-stack panel header transparent —
+   scenes.css:91 `#left-panel-stack > [data-panel-id]:not(.collapsed)
+   .panel-header { position: sticky; top: 0; z-index: 2; background:
+   transparent; }`, specificity (1,3,0) — so the base rule above
+   loses exactly when the panel is open, which is when the status
+   lines scroll under the header (verify r2: headerBackground
+   rgba(0,0,0,0), shot 14 shows the DJI status line overlapping the
+   title). This override adds the second class for (1,4,0), so it
+   wins on specificity alone, not on stylesheet order. Only the
+   background needs beating — the host already supplies the sticky /
+   top / z-index 2 we want. Host file untouched; pack only. */
+#left-panel-stack > [data-panel-id]:not(.collapsed) .ui-panel__head.qld-layers-header {
+  background: #0a0a0f;
+}
+
+/* The app's `.panel-title` sets the rail label too; keep our old
+   15px/650 title size inside our own panel only. */
+.qld-personal-overlays .panel-title {
   margin: 0;
   font-size: 15px;
   font-weight: 650;
@@ -73,10 +199,75 @@
   font-size: 12px;
 }
 
+/* Second line under the blurb (10 Dec 2026, Jace): one short
+   plain-words line describing the single-layer behaviour. Muted
+   and smaller than the blurb so the blurb itself stays one
+   visual line; hidden/shown with the blurb while the disclaimer
+   gates the window. */
+.qld-layers-note-sub {
+  margin: -8px 0 12px;
+  color: #8f8f9a;
+  font-size: 11px;
+}
+
+.qld-layers-note-sub[hidden] {
+  display: none;
+}
+
 .qld-layers-body {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* Australia group: the two Australia-wide layers, then the state
+   folders underneath them. */
+.qld-group-title {
+  margin: 2px 0 2px;
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.qld-group-note {
+  margin: 0 0 8px;
+  color: #b9b9c2;
+  font-size: 12px;
+}
+
+.qld-group .qld-layer {
+  margin-bottom: 10px;
+}
+
+/* One folder per state. A closed folder is one line; opening it
+   shows its placeholder (or, for Queensland later, its layers). */
+.qld-state {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.qld-state-summary {
+  font-weight: 650;
+  cursor: pointer;
+  list-style-position: inside;
+}
+
+.qld-state-tag {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border: 1px solid rgba(221, 114, 36, 0.6);
+  border-radius: 999px;
+  color: #dd7224;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.qld-state-empty {
+  margin: 6px 0 2px;
+  color: #b9b9c2;
+  font-size: 12px;
 }
 
 .qld-layer {
@@ -89,6 +280,36 @@
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  /* Collapsible section, 9 Dec 2026 (Jace): the head is the
+   * expander — clicking it (anywhere but the on/off switch) pulls
+   * the layer's toggles down or rolls them back up. */
+  cursor: pointer;
+}
+
+.qld-layer-head:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+/* The section chevron: ▸ closed, ▾ open (swapped by the window
+ * code). Pure affordance — the head itself is the control. */
+.qld-layer-chevron {
+  flex: none;
+  color: #b9b9c2;
+  font-size: 14px;
+  line-height: 1.4;
+  margin-top: 1px;
+}
+
+/* One layer's collapsible section: its band toggles, the rest of
+ * its variables, and Refresh. Collapsed by default (9 Dec 2026,
+ * Jace) so the panel stays short and the next layer's switch is
+ * reachable without scrolling; the same section pattern is what a
+ * layer added later (flood included) gets, because the window
+ * builds one section per layer. */
+.qld-layer-section[hidden] {
+  display: none;
 }
 
 .qld-layer-titles {
@@ -112,19 +333,20 @@
   overflow-wrap: anywhere;
 }
 
-.qld-layer-options {
-  flex: none;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 999px;
-  background: transparent;
+/* A layer's own extra warning, in full, beside the data — the
+ * flood warning (B.4.4, 9 Dec 2026). It sits under the layer's
+ * head, outside the collapsible section, so it reads with the row.
+ * Amber left border, like the disclaimer, so it reads as a warning
+ * rather than a blurb. */
+.qld-layer-warning {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-left: 3px solid rgba(255, 204, 0, 0.55);
+  border-radius: 0 8px 8px 0;
+  background: rgba(255, 204, 0, 0.06);
   color: #f5f5f7;
-  font: 600 11px/1 Inter, system-ui, sans-serif;
-  padding: 6px 10px;
-  cursor: pointer;
-}
-
-.qld-layer-options:hover {
-  border-color: #dd7224;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 /* Toggle switch */
@@ -191,12 +413,14 @@
  * browser's own `[hidden] { display: none }` loses to it), so the
  * options used to show expanded even when collapsed. Found by the
  * 8 Dec 2026 browser test: the DOM said hidden, the screen said
- * open. These guards restore the collapse. */
-.qld-layer-vars[hidden],
+ * open. These guards restore the collapse. The section guard is
+ * the one that matters now (9 Dec 2026): the vars live inside the
+ * section, and the section's own `hidden` hides them. */
+.qld-layer-section[hidden],
 .qld-disclaimer[hidden],
-.qld-layers-body[hidden] {
+.qld-layers-body[hidden],
+.qld-layers-note[hidden] {
   display: none;
-}
 }
 
 .qld-var {
@@ -216,7 +440,7 @@
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.08);
   color: #f5f5f7;
-  font: 500 12px/1.2 Inter, system-ui, sans-serif;
+  font: 500 12px/1.2 var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif);
   padding: 5px 6px;
   cursor: pointer;
 }
@@ -227,7 +451,7 @@
   border-radius: 999px;
   background: transparent;
   color: #f5f5f7;
-  font: 600 11px/1 Inter, system-ui, sans-serif;
+  font: 600 11px/1 var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif);
   padding: 6px 12px;
   cursor: pointer;
 }
@@ -248,13 +472,13 @@
 .qld-disclaimer-title {
   margin: 0 0 8px;
   color: #ffcc00;
-  font: 700 13px/1.3 Inter, system-ui, sans-serif;
+  font: 700 13px/1.3 var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif);
 }
 
 .qld-disclaimer-text {
   margin: 0 0 8px;
   color: #f5f5f7;
-  font: 400 12px/1.5 Inter, system-ui, sans-serif;
+  font: 400 12px/1.5 var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif);
 }
 
 .qld-disclaimer-accept {
@@ -262,9 +486,16 @@
   border-radius: 999px;
   background: #dd7224;
   color: #fff;
-  font: 600 12px/1 Inter, system-ui, sans-serif;
+  font: 600 12px/1 var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif);
   padding: 9px 16px;
   cursor: pointer;
+  /* 9 Dec 2026: the disclaimer is four paragraphs in a panel that
+   * is shorter than its content, so this button sat below the fold
+   * (measured y 758 in a 745 px viewport) and a real user had to
+   * discover the panel's inner scroll to reach it. Sticky to the
+   * bottom of the scrolling panel so it is always reachable. */
+  position: sticky;
+  bottom: 8px;
 }
 
 .qld-disclaimer-accept:hover {
@@ -275,11 +506,272 @@
   border: none;
   background: transparent;
   color: #9aa0a6;
-  font: 500 11px/1 Inter, system-ui, sans-serif;
+  font: 500 11px/1 var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif);
   padding: 4px 6px;
   cursor: pointer;
 }
 
 .qld-layers-disclaimer-link:hover {
   color: #f5f5f7;
+}
+
+/* Per-layer disclosure gate — shown when a gated layer's toggle is
+ * flipped on before its disclosure has been agreed to. Same shape
+ * as the main disclaimer, in the layer's own band colours, so it
+ * reads as a gate, not as the window itself. */
+.qld-gate {
+  margin: 12px 12px 4px;
+  padding: 12px;
+  border: 1px solid rgba(0, 172, 193, 0.55);
+  border-radius: 10px;
+  background: rgba(0, 172, 193, 0.08);
+}
+
+.qld-gate[hidden] {
+  display: none;
+}
+
+.qld-gate-title {
+  margin: 0 0 8px;
+  color: #00acc1;
+  font: 700 13px/1.3 var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif);
+}
+
+.qld-gate-text {
+  margin: 0 0 8px;
+  color: #f5f5f7;
+  font: 400 12px/1.5 var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif);
+}
+
+.qld-gate-agree {
+  border: none;
+  border-radius: 999px;
+  background: #00897b;
+  color: #fff;
+  font: 600 12px/1 var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif);
+  padding: 9px 16px;
+  cursor: pointer;
+  margin-right: 8px;
+}
+
+.qld-gate-agree:hover {
+  background: #009688;
+}
+
+.qld-gate-dismiss {
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: transparent;
+  color: #f5f5f7;
+  font: 600 12px/1 var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif);
+  padding: 9px 16px;
+  cursor: pointer;
+}
+
+.qld-gate-dismiss:hover {
+  border-color: #fff;
+}
+
+/* Visible per-colour toggles (8 Dec 2026, Jace): one row per
+ * colour / band, directly under the layer row — checkbox, colour
+ * swatch, label — so one click turns one colour on or off without
+ * opening Options. */
+.qld-layer-toggles {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.qld-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.qld-toggle-swatch {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+/* Click-for-detail side panel (8 Dec 2026, Jace; moved left 9 Dec
+ * 2026, Jace): the window that opens when a Restricted, Danger or
+ * Prohibited area is clicked. It used to sit fixed on the RIGHT,
+ * vertically centred at z-index 1300, where it covered the app's
+ * right data panel — Jace's report, 9 Dec 2026. It now lives in the
+ * app's own left panel stack, in flow directly underneath Personal
+ * Overlays, so it can never cover the right-side panel: no fixed
+ * position, no z-index war, width from the stack. Same dark glass
+ * as the Queensland layers window, with the special-use red as its
+ * accent so it reads as the red area's detail, not as the window
+ * itself. pointer-events: auto for the same reason as Personal
+ * Overlays above — the stack subtree is pointer-events: none, so
+ * the panel's own × must opt back in. The JS caps max-height from
+ * the measured position at show time, so the panel never runs past
+ * the bottom of the viewport. The --floating form is only for the
+ * no-stack fallback (the app shell without #left-panel-stack):
+ * fixed on the LEFT, vertically centred, still clear of the right
+ * data panel.
+ *
+ * Stacking, 9 Dec 2026 (Jace): the panel sits in the left stack
+ * beside the app's own rail, and the rail lives in the SAME stack
+ * (`#left-panel-stack`, fixed, z-index 100) as an absolutely
+ * positioned child at z-index 1 — so when no app panel is open the
+ * rail expands and its name panel + labels (`.ui-rail__label`,
+ * absolute, z-index 1) paint OVER an in-flow, unpositioned panel.
+ * Proven by probe on the live build: with the D629A detail open,
+ * `elementsFromPoint` at the panel's badge row returned the
+ * "DATA LAYERS" rail label on top, and all five rail labels'
+ * boxes overlap the panel's box. The fix is one above the rail:
+ * `position: relative; z-index: 2` — the panel now paints over
+ * the rail's labels and name panel. The rail's ICONS (x 57–89)
+ * stay clear of the panel (it starts at the stack's left edge,
+ * x 100) and stay clickable; only the expanded text labels under
+ * the panel's left strip are covered while the detail is open,
+ * and the detail closes with its own × or Escape. The background
+ * is solid for the same reason as the window header: the old
+ * 0.94-translucent fill let anything behind the panel show
+ * through, and a detail panel must read as a solid card. */
+.qld-special-panel {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  width: auto;
+  max-height: min(76vh, 600px);
+  overflow-y: auto;
+  pointer-events: auto;
+  border: 1px solid rgba(229, 57, 53, 0.55);
+  border-radius: 14px;
+  background: #0a0a0f;
+  color: #f5f5f7;
+  font: 400 13px/1.45 var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(10px);
+  padding: 14px;
+}
+
+.qld-special-panel--floating {
+  position: fixed;
+  left: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1300;
+  width: min(360px, calc(100vw - 32px));
+}
+
+/* Flood tone (9 Dec 2026): the same panel, but the badge and
+ * border are flood blue (#1565C0, the layer's own colour) instead
+ * of special-use red, so a sub-basin's detail reads as the flood
+ * layer's, not as a red area's. */
+.qld-special-panel--flood {
+  border-color: rgba(21, 101, 192, 0.55);
+}
+
+.qld-special-panel--flood .qld-special-badge {
+  background: #1565c0;
+}
+
+.qld-special-panel[hidden] {
+  display: none;
+}
+
+.qld-special-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.qld-special-badge {
+  border-radius: 999px;
+  background: #e53935;
+  color: #fff;
+  font: 600 11px/1 var(--font-sans, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif);
+  padding: 5px 10px;
+  letter-spacing: 0.02em;
+}
+
+.qld-special-close {
+  border: none;
+  background: none;
+  color: #b9b9c2;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+
+.qld-special-close:hover {
+  color: #fff;
+}
+
+.qld-special-title {
+  margin: 0 0 10px;
+  font-size: 16px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.qld-special-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-bottom: 10px;
+}
+
+.qld-special-row {
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding-top: 9px;
+}
+
+.qld-special-label {
+  color: #b9b9c2;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  margin-bottom: 2px;
+}
+
+.qld-special-value {
+  font-size: 13px;
+}
+
+.qld-special-source {
+  margin: 0 0 8px;
+  color: #dd7224;
+  font-size: 12px;
+}
+
+/* The official-view link (FloodCheck for flood, 9 Dec 2026):
+ * a real link under the source line, shown only when the detail
+ * carries one. Same orange as the source line, so it reads as
+ * part of the provenance, not as decoration. */
+.qld-special-link {
+  display: block;
+  margin: 0 0 8px;
+  color: #dd7224;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.qld-special-link[hidden] {
+  display: none;
+}
+
+.qld-special-link:hover {
+  color: #e8833a;
+}
+
+.qld-special-liability {
+  margin: 0;
+  color: #b9b9c2;
+  font-size: 12px;
 }
